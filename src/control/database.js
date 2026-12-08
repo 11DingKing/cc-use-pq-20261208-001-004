@@ -46,6 +46,52 @@ const schema = configTable + `
     received_at TEXT NOT NULL,
     document TEXT NOT NULL
   ) STRICT;
+
+  CREATE TABLE plans (
+    plan_id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL UNIQUE,
+    request_digest TEXT NOT NULL,
+    topic TEXT NOT NULL REFERENCES topics(topic),
+    issuer TEXT NOT NULL,
+    audience_kind TEXT NOT NULL,
+    audience_id TEXT NOT NULL,
+    issued_at TEXT NOT NULL,
+    commit_deadline TEXT NOT NULL,
+    effective_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('show', 'clear'))
+  ) STRICT;
+
+  CREATE TABLE plan_deliveries (
+    ordinal INTEGER PRIMARY KEY,
+    plan_id TEXT NOT NULL REFERENCES plans(plan_id),
+    station TEXT NOT NULL,
+    envelope_digest TEXT NOT NULL UNIQUE,
+    envelope TEXT NOT NULL,
+    UNIQUE (plan_id, station)
+  ) STRICT;
+
+  CREATE INDEX station_plan_order ON plan_deliveries(station, ordinal);
+
+  CREATE TABLE plan_cancellations (
+    plan_id TEXT NOT NULL,
+    station TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    request_digest TEXT NOT NULL,
+    envelope_digest TEXT NOT NULL UNIQUE,
+    envelope TEXT NOT NULL,
+    issued_at TEXT NOT NULL,
+    PRIMARY KEY (plan_id, station)
+  ) STRICT;
+
+  CREATE TABLE plan_receipts (
+    plan_delivery INTEGER PRIMARY KEY REFERENCES plan_deliveries(ordinal),
+    digest TEXT NOT NULL UNIQUE,
+    state TEXT NOT NULL CHECK (state IN ('prepared', 'cancelled', 'activated')),
+    observed_at TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    document TEXT NOT NULL
+  ) STRICT;
 `;
 
 export function openControl(path) {

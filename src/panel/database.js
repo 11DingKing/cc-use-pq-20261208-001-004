@@ -30,6 +30,45 @@ const schema = configTable + `
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     last_seen TEXT NOT NULL
   ) STRICT;
+
+  CREATE TABLE plans (
+    plan_digest TEXT PRIMARY KEY,
+    plan_id TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    issuer TEXT NOT NULL,
+    audience_kind TEXT NOT NULL,
+    audience_id TEXT NOT NULL,
+    issued_at TEXT NOT NULL,
+    commit_deadline TEXT NOT NULL,
+    effective_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('show', 'clear')),
+    notice TEXT,
+    envelope TEXT NOT NULL,
+    UNIQUE (plan_id)
+  ) STRICT;
+
+  CREATE TABLE plan_observations (
+    plan_digest TEXT PRIMARY KEY REFERENCES plans(plan_digest),
+    state TEXT NOT NULL CHECK (state IN ('prepared', 'cancelled', 'activated')),
+    observed_at TEXT NOT NULL,
+    receipt TEXT NOT NULL
+  ) STRICT;
+
+  CREATE TABLE plan_cancellations (
+    plan_digest TEXT PRIMARY KEY,
+    plan_id TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    receipt TEXT NOT NULL,
+    envelope TEXT NOT NULL
+  ) STRICT;
+
+  CREATE TABLE activations (
+    plan_digest TEXT PRIMARY KEY REFERENCES plans(plan_digest),
+    activated_at TEXT NOT NULL,
+    receipt TEXT NOT NULL
+  ) STRICT;
 `;
 
 export function openPanel(path) {

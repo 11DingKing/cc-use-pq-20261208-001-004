@@ -47,6 +47,16 @@ export function setup(t, { durable = false } = {}) {
   }
   const control = track(openControl(controlPath));
   initControl(control, directory);
+  const panels = new Map();
+  function close(db) {
+    for (const [station, entry] of panels) {
+      if (entry === db) {
+        panels.delete(station);
+      }
+    }
+    db.close();
+    connections.delete(db);
+  }
   t.after(() => {
     for (const db of connections) {
       db.close();
@@ -56,8 +66,13 @@ export function setup(t, { durable = false } = {}) {
     }
   });
   function panel(station = 'alpha') {
+    const existing = panels.get(station);
+    if (existing) {
+      return existing;
+    }
     const db = track(openPanel(root ? join(root, station + '.sqlite') : ':memory:'));
     initPanel(db, panelProvisioning(directory, station));
+    panels.set(station, db);
     return db;
   }
   return { root, control, controlPath, keys, directory, panel, track, close };

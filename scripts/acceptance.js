@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -25,7 +25,14 @@ function file(name, content) {
 }
 
 function identity(id) {
-  const paths = run('key-create', '--directory', join(root, id));
+  const dir = join(root, id);
+  const publicPath = join(dir, 'public.json');
+  const privatePath = join(dir, 'private.pkcs8');
+  if (existsSync(privatePath)) {
+    const { publicKey } = JSON.parse(readFileSync(publicPath, 'utf8'));
+    return { id, publicKey, secret: privatePath };
+  }
+  const paths = run('key-create', '--directory', dir);
   const { publicKey } = JSON.parse(readFileSync(paths.publicPath, 'utf8'));
   return { id, publicKey, secret: paths.privatePath };
 }
@@ -122,8 +129,110 @@ function demo() {
     affectedDisplay: liveDisplay.topics[0].state, audit }) + '\n');
 }
 
+function scheduledSwitchDemo() {
+  const stationKeys = new Map();
+  const segments = scenario.segments.map(segment => ({
+    id: segment.id,
+    stations: segment.stations.map(id => {
+      const station = identity(id);
+      stationKeys.set(id, station.secret);
+      return { id, publicKey: station.publicKey };
+    })
+  }));
+  const source = identity(scenario.issuer.id);
+  const controlDb = ['--db', join(root, 'plan-control.sqlite')];
+  const directory = file('plan-directory', {
+    segments,
+    issuers: [{ ...scenario.issuer, publicKey: source.publicKey }]
+  });
+  run('control-init', ...controlDb, '--input', directory);
+  const panelDb = {};
+  const ridgeStations = segments[0].stations;
+  for (const station of ridgeStations) {
+    const profile = run('panel-profile', ...controlDb, '--station', station.id);
+    panelDb[station.id] = ['--db', join(root, 'plan-' + station.id + '.sqlite')];
+    run('panel-init', ...panelDb[station.id], '--input', file('plan-' + station.id + '-profile', profile));
+  }
+  const [north, south] = ridgeStations.map(station => station.id);
+  const topic = 'ridge-detour';
+  const at = minute => ['--now', time(minute)];
+  const base = {
+    issuer: source.id,
+    audience: { kind: 'segment', id: 'ridge' },
+    topic,
+    expiresAt: time(40)
+  };
+  run('notice-publish', ...controlDb, '--key', source.secret, ...at(0),
+    '--input', file('plan-base-notice', { ...base, requestId: 'base', issuedAt: time(0),
+      action: 'show', notice: scenario.firstNotice }));
+  for (const station of [north, south]) {
+    const page = run('station-pending', ...controlDb, '--station', station, ...at(1));
+    run('panel-page', ...panelDb[station], ...at(1), '--key', stationKeys.get(station),
+      '--input', file('plan-base-page-' + station, page));
+  }
+  const planInput = {
+    requestId: 'switch-request', planId: 'ridge-switch', issuer: source.id,
+    audience: { kind: 'segment', id: 'ridge' }, topic,
+    issuedAt: time(2), commitDeadline: time(10), effectiveAt: time(20), expiresAt: time(40),
+    action: 'show', notice: scenario.updatedNotice
+  };
+  const published = run('plan-publish', ...controlDb, '--key', source.secret, ...at(2),
+    '--input', file('switch-request', planInput));
+  assert.deepEqual(published, { planId: 'ridge-switch', recipients: 2, replayed: false });
+  const northPlanPage = run('station-plans', ...controlDb, '--station', north, ...at(3));
+  assert.equal(northPlanPage.items.length, 1);
+  const northPrepared = run('panel-plan-page', ...panelDb[north], ...at(4),
+    '--key', stationKeys.get(north), '--input', file('north-plan-page', northPlanPage));
+  assert.equal(northPrepared.receipts.items[0].body.state, 'prepared');
+  const beforeStatus = run('plan-status', ...controlDb, '--plan', 'ridge-switch', ...at(5));
+  assert.equal(beforeStatus.counts.awaiting, 2);
+  run('plan-receipts-import', ...controlDb, ...at(6),
+    '--input', file('north-plan-receipts', northPrepared.receipts));
+  const importedStatus = run('plan-status', ...controlDb, '--plan', 'ridge-switch', ...at(6));
+  assert.equal(importedStatus.counts.prepared, 1);
+  const southPlanPage = run('station-plans', ...controlDb, '--station', south, ...at(6));
+  const southPrepared = run('panel-plan-page', ...panelDb[south], ...at(6),
+    '--key', stationKeys.get(south), '--input', file('south-plan-page', southPlanPage));
+  assert.equal(southPrepared.receipts.items[0].body.state, 'prepared');
+  run('plan-receipts-import', ...controlDb, ...at(7),
+    '--input', file('south-plan-receipts', southPrepared.receipts));
+  const cancelInput = {
+    requestId: 'cancel-request', planId: 'ridge-switch', issuer: source.id,
+    audience: { kind: 'segment', id: 'ridge' }, topic, issuedAt: time(7)
+  };
+  run('plan-cancel', ...controlDb, '--key', source.secret, ...at(7),
+    '--input', file('cancel-request', cancelInput));
+  const northCancellationPage = run('station-cancellations', ...controlDb, '--station', north, ...at(8));
+  const northCancelled = run('panel-cancel-page', ...panelDb[north], ...at(8),
+    '--key', stationKeys.get(north), '--input', file('north-cancel-page', northCancellationPage));
+  assert.equal(northCancelled.receipts.items[0].body.state, 'cancelled');
+  run('plan-receipts-import', ...controlDb, ...at(9),
+    '--input', file('north-cancel-receipts', northCancelled.receipts));
+  const lateCancel = run('station-cancellations', ...controlDb, '--station', north, ...at(11));
+  assert.deepEqual(lateCancel.items, []);
+  const activated = run('panel-activate', ...panelDb[south], '--key', stationKeys.get(south), ...at(20));
+  assert.equal(activated[0].receipt.body.state, 'activated');
+  run('plan-receipts-import', ...controlDb, ...at(21),
+    '--input', file('south-activated-receipts', { station: south, items: activated.map(item => item.receipt) }));
+  const southDisplay = run('panel-display', ...panelDb[south], ...at(21));
+  assert.equal(southDisplay.topics[0].notice.heading, scenario.updatedNotice.heading);
+  const finalStatus = run('plan-status', ...controlDb, '--plan', 'ridge-switch', ...at(22));
+  assert.deepEqual(finalStatus.counts,
+    { awaiting: 0, prepared: 0, cancelled: 1, activated: 1, neutral: 0 });
+  const northPlans = run('panel-plans', ...panelDb[north], ...at(22));
+  assert.equal(northPlans.plans[0].state, 'cancelled');
+  const northDisplay = run('panel-display', ...panelDb[north], ...at(22));
+  assert.equal(northDisplay.topics[0].state, 'visible');
+  const southPlans = run('panel-plans', ...panelDb[south], ...at(22));
+  assert.equal(southPlans.plans[0].state, 'activated');
+  process.stdout.write(JSON.stringify({ scheduledSwitch: finalStatus.counts,
+    northDisplay: northDisplay.topics[0].state,
+    southDisplay: southDisplay.topics[0].state }) + '\n');
+}
+
 try {
   demo();
+  scheduledSwitchDemo();
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

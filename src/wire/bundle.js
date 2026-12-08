@@ -1,5 +1,5 @@
 import { count, id, record, requireThat } from './values.js';
-import { readEnvelope, readReceipt } from './messages.js';
+import { readCancellationEnvelope, readEnvelope, readPlanEnvelope, readPlanReceipt, readReceipt } from './messages.js';
 
 export function readDeliveryPage(value) {
   record(value, ['station', 'items', 'next'], 'delivery page');
@@ -35,5 +35,23 @@ export function envelopeInPage(item, station) {
 export function receiptInBatch(value, station) {
   const receipt = readReceipt(value);
   requireThat(receipt.body.station === station, 'wrong_recipient', 'Receipt belongs to a different station');
+  return receipt;
+}
+
+export function planInPage(item, station) {
+  const envelope = readPlanEnvelope(item.envelope);
+  requireThat(envelope.body.station === station, 'wrong_recipient', 'Plan item belongs to a different station');
+  return envelope;
+}
+
+export function cancellationInPage(item, station) {
+  const envelope = readCancellationEnvelope(item.envelope);
+  requireThat(envelope.body.station === station, 'wrong_recipient', 'Cancellation item belongs to a different station');
+  return envelope;
+}
+
+export function planReceiptInBatch(value, station) {
+  const receipt = readPlanReceipt(value);
+  requireThat(receipt.body.station === station, 'wrong_recipient', 'Plan receipt belongs to a different station');
   return receipt;
 }
